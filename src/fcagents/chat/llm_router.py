@@ -5,8 +5,18 @@ from __future__ import annotations
 import json
 import re
 
+from pydantic import BaseModel, ValidationError
+
 from fcagents.chat.actions import PAGE_KEYS, Action, allowed_values, validate
 from fcagents.llm.backend import LLMBackend
+from fcagents.llm.langchain_models import invoke_prompt
+
+
+class RouterProposal(BaseModel):
+    """Structured schema for an LLM-proposed settings change."""
+
+    set: str
+    value: str | None = None
 
 ROUTER_SYSTEM = "You convert a user message into a JSON settings change. Reply with one JSON object and nothing else."
 _JSON = re.compile(r"\{.*?\}", re.S)
@@ -54,15 +64,15 @@ def parse_router_reply(reply: str, page: str, ctx: dict) -> Action | None:
     if not m:
         return None
     try:
-        obj = json.loads(m.group(0))
-    except json.JSONDecodeError:
+        proposal = RouterProposal.model_validate_json(m.group(0))
+    except (ValidationError, json.JSONDecodeError):
         return None
-    if not isinstance(obj, dict) or obj.get("set") not in PAGE_KEYS[page] or not isinstance(obj.get("value"), str):
+    if proposal.set not in PAGE_KEYS[page] or not isinstance(proposal.value, str):
         return None
-    action = Action(obj["set"], obj["value"])
+    action = Action(proposal.set, proposal.value)
     return None if validate(page, action, ctx) else action
 
 
 def route_with_llm(text: str, page: str, ctx: dict, llm: LLMBackend) -> Action | None:
-    reply = llm.generate(ROUTER_SYSTEM, build_router_prompt(text, page, ctx), max_new_tokens=40)
+    reply = invoke_prompt(llm, ROUTER_SYSTEM, build_router_prompt(text, page, ctx), max_new_tokens=40)
     return parse_router_reply(reply, page, ctx)

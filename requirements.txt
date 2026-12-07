@@ -7,6 +7,9 @@ plotly>=5.24
 holidays>=0.60
 openpyxl>=3.1
 pyarrow>=17.0
+langchain-core>=0.3
+langgraph>=0.3
+langgraph-checkpoint-sqlite>=2.0
 torch
 transformers>=4.45
 accelerate>=1.0

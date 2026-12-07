@@ -16,8 +16,8 @@ from fcagents.agents.regularity_agent import RegularityAgent
 from fcagents.agents.resampling_agent import ResamplingAgent
 from fcagents.agents.target_agent import TargetAgent
 from fcagents.agents.time_index_agent import TimeIndexAgent
-from fcagents.core.agent import AgentResult, BaseAgent, skipped
-from fcagents.core.multi import run_per_series
+from fcagents.core.agent import AgentResult, BaseAgent
+from fcagents.core.graph import build_pipeline_graph, build_stage_graph, stream_stage
 from fcagents.core.state import PipelineState
 from fcagents.guardrails.wrapper import wrap_llm
 from fcagents.llm.backend import LLMBackend, NullBackend
@@ -50,11 +50,31 @@ def initial_state(df: pd.DataFrame, time_col: str | None = None, targets: tuple[
     return PipelineState(raw=df, time_col=time_col, targets=tuple(targets), series_ids=series_ids)
 
 
+_STAGE_GRAPHS: dict[str, object] = {}
+_PIPELINE_GRAPH = None
+
+
+def get_stage_graph(stage: str):
+    """Return the compiled LangGraph ``StateGraph`` for ``stage``."""
+    if stage not in _STAGE_GRAPHS:
+        _STAGE_GRAPHS[stage] = build_stage_graph(STAGES[stage], _route)
+    return _STAGE_GRAPHS[stage]
+
+
+def get_pipeline_graph():
+    """Return the compiled end-to-end LangGraph ``StateGraph`` covering all stages."""
+    global _PIPELINE_GRAPH
+    if _PIPELINE_GRAPH is None:
+        _PIPELINE_GRAPH = build_pipeline_graph(STAGES, _route)
+    return _PIPELINE_GRAPH
+
+
 def run_stage(stage: str, state: PipelineState, llm: LLMBackend | None = None,
               session_id: str | None = None, **prefs) -> Iterator[tuple[AgentResult, PipelineState]]:
-    """Run one stage on a fork of ``state`` (the input is left untouched, so a page can re-run its stage)."""
+    """Run one stage on a fork of ``state`` via its compiled LangGraph ``StateGraph``."""
     llm = wrap_llm(llm or NullBackend())
     state = state.fork(**prefs)
+    graph = get_stage_graph(stage)
     with trace_span(
         f"stage:{stage}",
         metadata={"stage": stage, "llm": llm.name, "n_rows": len(state.raw)},
@@ -62,17 +82,9 @@ def run_stage(stage: str, state: PipelineState, llm: LLMBackend | None = None,
         tags=["pipeline", f"stage:{stage}"],
     ) as span:
         statuses: dict[str, str] = {}
-        for agent in STAGES[stage]:
-            if state.stopped:
-                result = skipped(agent, state.stopped)
-            elif agent.per_series:
-                result = run_per_series(agent, state, llm, _route)
-            elif skip_reason := agent.applies(state):
-                result = skipped(agent, skip_reason)
-            else:
-                result = agent.run(state, llm)
-                state.stopped = _route(agent, result)
-            statuses[agent.name] = result.status
+        for result, new_state in stream_stage(graph, state, llm):
+            state = new_state
+            statuses[result.agent] = result.status
             yield result, state
         span.update(output={"statuses": statuses, "stopped": bool(state.stopped)})
 

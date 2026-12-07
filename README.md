@@ -38,12 +38,13 @@ The app has three panels; the outer two collapse with the arrow on their edge:
 
 | Page | Agents | What you can change |
 |---|---|---|
-| 1 · Data | Time Index, Target, Covariates, Regularity | time column, target columns, series to forecast (long format), role of each other column (past / future / static / ignore) |
-| 2 · Resampling | Resampling, Frequency | target frequency (1h – 1W), aggregation per bin (for every series) |
-| 3 · Holidays | Holidays | country and state (default US), official / unofficial holidays, days before and after (0–14); download the suggested holiday covariates |
-| 4 · Outliers | Outliers | sensitivity; per flagged point of the series in focus: keep, remove or replace (or apply the suggestions to every series) |
-| 5 · Missing values | Missing Values | fill method; download every prepared series as one long-format CSV with covariates and the forecast-horizon rows |
-| Agents | — | the catalogue below |
+| 1 · Explore | Data Exploration | dataset import (CSV, TSV, JSON, Excel, Parquet), distribution column, Pearson / Spearman correlation, X & Y relationship columns |
+| 2 · Data | Time Index, Target, Covariates, Regularity | time column, target columns, series to forecast (long format), role of each other column (past / future / static / ignore) |
+| 3 · Resampling | Resampling, Frequency | target frequency (1h – 1W), aggregation per bin (for every series) |
+| 4 · Holidays | Holidays | country and state (default US), official / unofficial holidays, days before and after (0–14); download the suggested holiday covariates |
+| 5 · Outliers | Outliers | sensitivity; per flagged point of the series in focus: keep, remove or replace (or apply the suggestions to every series) |
+| 6 · Missing values | Missing Values | fill method; download every prepared series as one long-format CSV with covariates and the forecast-horizon rows |
+| Agents | — | the catalogue below (detailed per-agent docs in [docs/agents/README.md](docs/agents/README.md)) |
 
 **One series or many.** The Target agent forecasts one value column by default, every series in long-format data
 (up to 50), or the columns you pick. From Regularity on, each agent runs on every series; its card in the right
@@ -60,6 +61,7 @@ Each step has a **chat** in the right panel. You can type a change instead of us
 
 | Page | Example prompts |
 |---|---|
+| Explore | “use spearman correlation”, “inspect sales”, “compare temp and demand” |
 | Data | “use temp as the target”, “forecast sales and visits”, “forecast all series”, “switch to store_2”, “how many points are there?” |
 | Resampling | “resample to 6 hours with sum”, “daily, max per day”, “what is the mean?” |
 | Holidays | “use Germany”, “only California”, “include unofficial holidays”, “check 3 days around holidays” |
@@ -77,8 +79,17 @@ The chat keeps to the same principle as the agents:
    frequency) get a template answer from computed stats. Other questions are phrased by the LLM from those stats and
    the page's agent facts only. Without an LLM, the stats are shown as a table.
 
-Every reply says whether it came from the rules or the LLM. A setting changed in chat updates the page's controls,
+Every reply says whether it came from the rules, the LLM, or guardrails. A setting changed in chat updates the page's controls,
 re-runs that step and is kept when you switch pages.
+
+### Architecture: LangChain, LangGraph, Guardrails & Memory
+
+- **LangChain (`src/fcagents/llm/langchain_models.py`)**: Wraps all four LLM backends (`local`, `server`, `api`, `zerogpu`) as a unified `FcAgentsChatModel(BaseChatModel)` and invokes prompts through LCEL chains (`ChatPromptTemplate | BaseChatModel | StrOutputParser`) with Pydantic validation (`RouterProposal`) for chat routing.
+- **LangGraph (`src/fcagents/core/graph.py`, `src/fcagents/chat/graph.py`)**: Orchestrates pipeline stages as compiled `StateGraph`s (streaming per-agent results) and models page chat as a 5-node `StateGraph` (`guardrail_input → parse_rules → route_llm → answer_template → answer_llm`) with `conditional_edges` and `add_messages`.
+- **Short-term & long-term memory (`src/fcagents/core/checkpointer.py`, `src/fcagents/session.py`)**: Uses LangGraph `MemorySaver` in RAM by default (per-visitor `Session` isolation; no datasets or tokens written to disk) and supports opt-in persistent `SqliteSaver` checkpointing via `FCAGENTS_CHECKPOINT_DB`.
+- **PII, Guardrails & Observability (`src/fcagents/guardrails/`, `src/fcagents/observability/`)**: Automatically redacts PII/secrets on LLM inputs and outputs, enforces built-in + optional NVIDIA NeMo Guardrails, and provides a backend-agnostic `Tracer` interface (`NullTracer` by default; optional Langfuse when env vars are set).
+
+Read the full deep dive in **[docs/workflow_langchain_langgraph.md](docs/workflow_langchain_langgraph.md)** and per-agent guides in **[docs/agents/README.md](docs/agents/README.md)**.
 
 ## Agents
 
@@ -360,6 +371,11 @@ scripts/container_smoke_test.sh lite             # or: full
 | `USE_LLM` | `1` (`0` in lite) | Whether the "Use an LLM" toggle starts on |
 | `GRADIO_SERVER_PORT` | `7860` | Port the app listens on inside the container |
 | `PORT` (compose only) | `7860` | Host port mapped to the full service |
+| `FCAGENTS_CHECKPOINT_DB` | *(unset → in-memory)* | Optional SQLite path enabling persistent LangGraph `SqliteSaver` chat checkpoints across restarts |
+| `GUARDRAILS_ENABLED` | `1` | Enable PII redaction and input/output LLM guardrails |
+| `NEMO_GUARDRAILS_ENABLED` | `1` (`0` in lite) | Use optional NVIDIA NeMo Guardrails when the `guardrails` extra is installed |
+| `TRACING_BACKEND` | `auto` | Observability backend (`auto`, `langfuse`, or `none`); defaults to `NullTracer` when no backend env vars are set |
+| `LANGFUSE_PUBLIC_KEY` / `LANGFUSE_SECRET_KEY` / `LANGFUSE_HOST` | *(unset)* | Optional Langfuse credentials (requires `--extra observability`); when unset, tracing and dashboard UI are completely ignored |
 
 Build arg `PRELOAD_MODEL` chooses which model is baked into the `full` image,
 for example `--build-arg PRELOAD_MODEL=Qwen/Qwen2.5-1.5B-Instruct`.
@@ -428,14 +444,17 @@ uv run pytest -m slow                    # also loads the real LLM
 ```
 app.py                       Gradio entry (imports the ZeroGPU model first on a ZeroGPU Space)
 src/fcagents/webui.py        Gradio UI: left settings panel, step tabs, right agents + chat panel
-src/fcagents/session.py      one visitor's state: data, settings, cached stage results, chat (no UI code)
-src/fcagents/chat/           page chat: rule parser, validated LLM router, stats-grounded answers
-src/fcagents/tools/          deterministic tools (time_index, targets, covariates, frequency, resample, holidays, outliers, missing)
+src/fcagents/session.py      one visitor's state: data, settings, cached stage results, chat, checkpointed history
+src/fcagents/chat/           LangGraph chat StateGraph (graph.py), rule parser, LCEL + Pydantic router, stats-grounded Q&A
+src/fcagents/tools/          deterministic tools (explore, time_index, targets, covariates, frequency, resample, holidays, outliers, missing)
 src/fcagents/agents/         one agent per pipeline step, each carrying its own catalogue metadata
-src/fcagents/core/           BaseAgent / AgentResult / PipelineState; multi.py runs an agent per series
-src/fcagents/llm/            LLM backends (ZeroGPU model, in-app CPU model, local OpenAI-compatible server, HF Inference Providers with the user's token, or none)
-src/fcagents/orchestrator.py stages (one per page), pipeline order and routing
+src/fcagents/core/           BaseAgent / PipelineState; LangGraph pipeline StateGraph (graph.py); MemorySaver/SqliteSaver (checkpointer.py); multi.py
+src/fcagents/llm/            LLM backends (ZeroGPU, in-app CPU, local server, HF Inference API) + LangChain FcAgentsChatModel (langchain_models.py)
+src/fcagents/guardrails/     PII redaction, prompt-injection/topic/output checks, optional NVIDIA NeMo Guardrails, GuardedLLMBackend
+src/fcagents/observability/  backend-agnostic Tracer protocol, NullTracer default, optional LangfuseTracer
+src/fcagents/orchestrator.py stages (one per page), compiled LangGraph stage/pipeline graphs, and routing
 src/fcagents/catalog.py      agent catalogue: app tab, README section, flow diagram
+docs/                        per-agent READMEs (docs/agents/) and LangChain/LangGraph + memory guide (docs/workflow_langchain_langgraph.md)
 scripts/                     sample generator, README renderer, container smoke test
 ```
 

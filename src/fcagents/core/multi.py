@@ -13,6 +13,7 @@ from collections.abc import Callable
 
 from fcagents.core.agent import SYSTEM_PROMPT, AgentResult, BaseAgent, skipped
 from fcagents.llm.backend import LLMBackend, NullBackend
+from fcagents.llm.langchain_models import invoke_prompt
 
 SEVERITY = {"error": 3, "warning": 2, "ok": 1, "skipped": 0}
 MAX_PROMPT_SERIES = 8  # keep prompts small for tiny models
@@ -82,6 +83,6 @@ def combine(agent: BaseAgent, results: dict[str, AgentResult], llm: LLMBackend) 
             "Summarise across the series in plain language: what most series show, which series differ and why "
             "it matters for forecasting. Mention nothing that is not in the facts above."
         )
-        result.explanation = llm.generate(SYSTEM_PROMPT, result.prompt, max_new_tokens=160)
+        result.explanation = invoke_prompt(llm, SYSTEM_PROMPT, result.prompt, max_new_tokens=160) or None
     result.elapsed_s = round(sum(r.elapsed_s for r in results.values()) + time.perf_counter() - t0, 2)
     return result

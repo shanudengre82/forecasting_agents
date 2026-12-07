@@ -7,7 +7,7 @@ import uuid
 
 import pandas as pd
 
-from fcagents.chat import respond
+from fcagents.chat import get_chat_messages, respond
 from fcagents.chat.actions import DEFAULTS, HOLIDAY_TYPE_CHOICES, PAGE_KEYS, Action
 from fcagents.core.multi import series_prompt_facts
 from fcagents.guardrails.pii import redact_pii
@@ -222,7 +222,7 @@ class Session:
             tags=["chat", f"stage:{stage}"],
         ) as span:
             reply = respond(text, stage, ctx, child.series if child else None, child.freq if child else None, facts,
-                            self.llm)
+                            self.llm, thread_id=f"{self.session_id}:{stage}")
             span.update(output={"source": reply.source, "reply": reply.text, "n_actions": len(reply.actions)})
         if reply.source == "llm-action":
             self.pending[stage] = reply.actions  # applied only after the user confirms
@@ -232,6 +232,10 @@ class Session:
         self.chat.setdefault(stage, []).extend([
             {"role": "user", "content": redacted_text},
             {"role": "assistant", "content": reply.text, "source": reply.source, "stats": reply.stats}])
+
+    def checkpoint_messages(self, stage: str) -> list:
+        """Return LangGraph-checkpointed ``BaseMessage`` history for this session and stage."""
+        return get_chat_messages(f"{self.session_id}:{stage}")
 
     def resolve(self, stage: str, accept: bool) -> None:
         actions = self.pending.pop(stage, [])

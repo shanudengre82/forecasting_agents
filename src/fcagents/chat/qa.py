@@ -9,6 +9,7 @@ import pandas as pd
 
 from fcagents.core.agent import SYSTEM_PROMPT
 from fcagents.llm.backend import LLMBackend
+from fcagents.llm.langchain_models import invoke_prompt
 from fcagents.tools.frequency import frequency_label
 
 
@@ -94,4 +95,4 @@ def llm_answer(question: str, stats: dict, page_facts: dict, llm: LLMBackend) ->
         f"Question: {question}\n"
         "Answer using only these facts. If they do not contain the answer, say that you don't know."
     )
-    return llm.generate(SYSTEM_PROMPT, prompt, max_new_tokens=160)
+    return invoke_prompt(llm, SYSTEM_PROMPT, prompt, max_new_tokens=160)

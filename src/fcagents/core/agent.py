@@ -10,6 +10,7 @@ from typing import TYPE_CHECKING
 
 from fcagents.guardrails.pii import redact_pii
 from fcagents.llm.backend import LLMBackend
+from fcagents.llm.langchain_models import invoke_prompt
 from fcagents.observability import trace_span
 
 if TYPE_CHECKING:
@@ -99,7 +100,7 @@ class BaseAgent(ABC):
             if llm.available:
                 raw_prompt = self.build_prompt(facts, d)
                 prompt = redact_pii(raw_prompt).redacted_text
-                explanation = llm.generate(SYSTEM_PROMPT, prompt) or None
+                explanation = invoke_prompt(llm, SYSTEM_PROMPT, prompt) or None
             elapsed = round(time.perf_counter() - t0, 2)
             span.update(
                 output={"status": d.status, "decision": d.decision, "confidence": round(d.confidence, 3)},
